@@ -833,6 +833,209 @@ export async function detach(tabId: number): Promise<void> {
   try { await chrome.debugger.detach({ tabId }); } catch { /* ignore */ }
 }
 
+/**
+ * Outcome of an OpenCLI-initiated tab close (#482).
+ *
+ * `closed` is the only trustworthy signal: Chrome replies success to
+ * `chrome.tabs.remove` even when the page's own beforeunload handler opens the
+ * "Leave site?" prompt and keeps the tab, so the API response says nothing.
+ */
+export type TabCloseOutcome = {
+  closed: boolean;
+  /** Dialog type reported by CDP, when a dialog blocked the close. */
+  dialogType?: string;
+  /** True once a CDP accept for the leave-site prompt went through. */
+  dialogAccepted: boolean;
+  error?: string;
+};
+
+const TAB_CLOSE_CDP_TIMEOUT_MS = 5_000;
+/** Grace for a plain close to settle before assuming a dialog blocked it. */
+const TAB_CLOSE_GRACE_MS = 500;
+/** Extra wait after answering a dialog so Chrome can finish the close. */
+const TAB_CLOSE_CONFIRM_MS = 2_000;
+const TAB_CLOSE_POLL_MS = 50;
+
+const closeDelay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
+async function isTabGone(tabId: number): Promise<boolean> {
+  try {
+    await chrome.tabs.get(tabId);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+async function waitForTabGone(tabId: number, timeoutMs: number): Promise<boolean> {
+  for (let elapsed = 0; ; elapsed += TAB_CLOSE_POLL_MS) {
+    if (await isTabGone(tabId)) return true;
+    if (elapsed >= timeoutMs) return false;
+    await closeDelay(TAB_CLOSE_POLL_MS);
+  }
+}
+
+/** A modal dialog can keep `chrome.tabs.remove` from ever settling. */
+async function requestTabRemoval(tabId: number, timeoutMs: number): Promise<string | undefined> {
+  return Promise.race([
+    chrome.tabs.remove(tabId).then(
+      () => undefined,
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    ),
+    closeDelay(timeoutMs).then(() => `chrome.tabs.remove did not settle within ${Math.round(timeoutMs / 1000)}s`),
+  ]);
+}
+
+/**
+ * CDP answer for a beforeunload prompt. Page.enable is a prerequisite: Chrome
+ * only reports (and only lets DevTools answer) a dialog whose Page domain was
+ * already enabled when it opened, which is why callers arm before closing.
+ */
+async function acceptJavaScriptDialog(tabId: number): Promise<boolean> {
+  try {
+    await sendDebuggerCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept: true }, TAB_CLOSE_CDP_TIMEOUT_MS);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Arm CDP `Page.enable` + `Page.javascriptDialogOpening` so a `beforeunload`
+ * prompt on `tabId` is auto-accepted without touching `alert`/`confirm`/`prompt`.
+ */
+async function armBeforeUnloadHandler(tabId: number) {
+  let dialogType: string | undefined;
+  let dialogAccepted = false;
+  let armed = false;
+  let armError: string | undefined;
+  let onEvent: ((source: chrome.debugger.Debuggee, method: string, params: unknown) => void) | null = null;
+
+  try {
+    await ensureAttached(tabId);
+    await sendDebuggerCommand({ tabId }, 'Page.enable', undefined, TAB_CLOSE_CDP_TIMEOUT_MS);
+    armed = true;
+    onEvent = (source, method, params) => {
+      if (source.tabId !== tabId || method !== 'Page.javascriptDialogOpening') return;
+      dialogType = String((params as { type?: string } | undefined)?.type ?? '');
+      if (dialogType !== 'beforeunload') return;
+      void acceptJavaScriptDialog(tabId).then((accepted) => {
+        if (accepted) dialogAccepted = true;
+      });
+    };
+    chrome.debugger.onEvent.addListener(onEvent);
+  } catch (err: unknown) {
+    armError = `cannot arm dialog handling for tab ${tabId}: ${err instanceof Error ? err.message : String(err)}`;
+  }
+
+  return {
+    armed,
+    armError,
+    getDialogType: () => dialogType,
+    wasAccepted: () => dialogAccepted,
+    acceptIfBeforeUnload: async (): Promise<boolean> => {
+      if (!armed) return false;
+      if (dialogType !== undefined && dialogType !== 'beforeunload') return false;
+      const accepted = await acceptJavaScriptDialog(tabId);
+      if (accepted) dialogAccepted = true;
+      return accepted;
+    },
+    cleanup: async (): Promise<void> => {
+      if (onEvent) {
+        try {
+          (chrome.debugger.onEvent as { removeListener?: (fn: unknown) => void }).removeListener?.(onEvent);
+        } catch { /* listener bookkeeping never blocks cleanup */ }
+      }
+      await detach(tabId);
+    },
+  };
+}
+
+/**
+ * Close a tab OpenCLI owns and verify it is really gone (#482).
+ *
+ * A page with a dirty form or a beforeunload handler makes Chrome show
+ * "Leave site?", so the close request succeeds while the tab survives. This
+ * helper arms CDP dialog handling, sends the close, auto-confirms only the
+ * beforeunload prompt, and re-checks with `chrome.tabs.get`. alert/confirm/prompt
+ * dialogs are reported but left for `opencli browser dialog`, and nothing here
+ * rewrites page events or injects script to strip beforeunload. User-owned tabs
+ * never reach it: callers pass only tabs their own lease created.
+ */
+export async function closeTabHandlingBeforeUnload(tabId: number): Promise<TabCloseOutcome> {
+  const guard = await armBeforeUnloadHandler(tabId);
+  let closed = false;
+  let error = guard.armError;
+
+  try {
+    error = (await requestTabRemoval(tabId, TAB_CLOSE_CDP_TIMEOUT_MS)) ?? error;
+    closed = await waitForTabGone(tabId, TAB_CLOSE_GRACE_MS);
+    if (!closed && guard.armed && (guard.getDialogType() === undefined || guard.getDialogType() === 'beforeunload')) {
+      // The prompt can also open before the listener attaches — ask once directly.
+      await guard.acceptIfBeforeUnload();
+      closed = await waitForTabGone(tabId, TAB_CLOSE_CONFIRM_MS);
+      if (!closed) {
+        error = (await requestTabRemoval(tabId, TAB_CLOSE_CDP_TIMEOUT_MS)) ?? error;
+        closed = await waitForTabGone(tabId, TAB_CLOSE_CONFIRM_MS);
+      }
+    }
+    if (closed) {
+      error = undefined;
+    } else {
+      const dialogType = guard.getDialogType();
+      error = error ?? `tab ${tabId} stayed open${dialogType ? ` (${dialogType} dialog)` : ''}; the leave-site prompt could not be confirmed`;
+    }
+  } finally {
+    await guard.cleanup();
+  }
+
+  const dialogType = guard.getDialogType();
+  return { closed, ...(dialogType !== undefined ? { dialogType } : {}), dialogAccepted: guard.wasAccepted(), ...(error !== undefined ? { error } : {}) };
+}
+
+async function isTabNavigated(tabId: number, targetUrl: string): Promise<boolean> {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const hasPending = typeof tab.pendingUrl === 'string' && tab.pendingUrl.length > 0;
+    return !hasPending && tab.url === targetUrl;
+  } catch {
+    return true;
+  }
+}
+
+async function waitForTabNavigated(tabId: number, targetUrl: string, timeoutMs: number): Promise<boolean> {
+  for (let elapsed = 0; ; elapsed += TAB_CLOSE_POLL_MS) {
+    if (await isTabNavigated(tabId, targetUrl)) return true;
+    if (elapsed >= timeoutMs) return false;
+    await closeDelay(TAB_CLOSE_POLL_MS);
+  }
+}
+
+/**
+ * Navigate an owned tab (e.g. parking it at idle.html / about:blank on lease
+ * release) while auto-accepting any `beforeunload` confirmation prompt (#482).
+ */
+export async function updateTabUrlHandlingBeforeUnload(
+  tabId: number,
+  updateProperties: chrome.tabs.UpdateProperties,
+): Promise<chrome.tabs.Tab> {
+  const guard = await armBeforeUnloadHandler(tabId);
+  try {
+    const tab = await chrome.tabs.update(tabId, updateProperties);
+    const targetUrl = updateProperties.url;
+    if (targetUrl !== undefined && tab && tab.url !== targetUrl) {
+      const settled = await waitForTabNavigated(tabId, targetUrl, TAB_CLOSE_GRACE_MS);
+      if (!settled && guard.armed && (guard.getDialogType() === undefined || guard.getDialogType() === 'beforeunload')) {
+        await guard.acceptIfBeforeUnload();
+        await waitForTabNavigated(tabId, targetUrl, TAB_CLOSE_CONFIRM_MS);
+      }
+    }
+    return tab;
+  } finally {
+    await guard.cleanup();
+  }
+}
+
 export function registerListeners(): void {
   chrome.tabs.onRemoved.addListener((tabId) => {
     attached.delete(tabId);

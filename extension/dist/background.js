@@ -684,6 +684,148 @@ async function detach(tabId) {
   } catch {
   }
 }
+const TAB_CLOSE_CDP_TIMEOUT_MS = 5e3;
+const TAB_CLOSE_GRACE_MS = 500;
+const TAB_CLOSE_CONFIRM_MS = 2e3;
+const TAB_CLOSE_POLL_MS = 50;
+const closeDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function isTabGone(tabId) {
+  try {
+    await chrome.tabs.get(tabId);
+    return false;
+  } catch {
+    return true;
+  }
+}
+async function waitForTabGone(tabId, timeoutMs) {
+  for (let elapsed = 0; ; elapsed += TAB_CLOSE_POLL_MS) {
+    if (await isTabGone(tabId)) return true;
+    if (elapsed >= timeoutMs) return false;
+    await closeDelay(TAB_CLOSE_POLL_MS);
+  }
+}
+async function requestTabRemoval(tabId, timeoutMs) {
+  return Promise.race([
+    chrome.tabs.remove(tabId).then(
+      () => void 0,
+      (err) => err instanceof Error ? err.message : String(err)
+    ),
+    closeDelay(timeoutMs).then(() => `chrome.tabs.remove did not settle within ${Math.round(timeoutMs / 1e3)}s`)
+  ]);
+}
+async function acceptJavaScriptDialog(tabId) {
+  try {
+    await sendDebuggerCommand({ tabId }, "Page.handleJavaScriptDialog", { accept: true }, TAB_CLOSE_CDP_TIMEOUT_MS);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function armBeforeUnloadHandler(tabId) {
+  let dialogType;
+  let dialogAccepted = false;
+  let armed = false;
+  let armError;
+  let onEvent = null;
+  try {
+    await ensureAttached(tabId);
+    await sendDebuggerCommand({ tabId }, "Page.enable", void 0, TAB_CLOSE_CDP_TIMEOUT_MS);
+    armed = true;
+    onEvent = (source, method, params) => {
+      if (source.tabId !== tabId || method !== "Page.javascriptDialogOpening") return;
+      dialogType = String(params?.type ?? "");
+      if (dialogType !== "beforeunload") return;
+      void acceptJavaScriptDialog(tabId).then((accepted) => {
+        if (accepted) dialogAccepted = true;
+      });
+    };
+    chrome.debugger.onEvent.addListener(onEvent);
+  } catch (err) {
+    armError = `cannot arm dialog handling for tab ${tabId}: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  return {
+    armed,
+    armError,
+    getDialogType: () => dialogType,
+    wasAccepted: () => dialogAccepted,
+    acceptIfBeforeUnload: async () => {
+      if (!armed) return false;
+      if (dialogType !== void 0 && dialogType !== "beforeunload") return false;
+      const accepted = await acceptJavaScriptDialog(tabId);
+      if (accepted) dialogAccepted = true;
+      return accepted;
+    },
+    cleanup: async () => {
+      if (onEvent) {
+        try {
+          chrome.debugger.onEvent.removeListener?.(onEvent);
+        } catch {
+        }
+      }
+      await detach(tabId);
+    }
+  };
+}
+async function closeTabHandlingBeforeUnload(tabId) {
+  const guard = await armBeforeUnloadHandler(tabId);
+  let closed = false;
+  let error = guard.armError;
+  try {
+    error = await requestTabRemoval(tabId, TAB_CLOSE_CDP_TIMEOUT_MS) ?? error;
+    closed = await waitForTabGone(tabId, TAB_CLOSE_GRACE_MS);
+    if (!closed && guard.armed && (guard.getDialogType() === void 0 || guard.getDialogType() === "beforeunload")) {
+      await guard.acceptIfBeforeUnload();
+      closed = await waitForTabGone(tabId, TAB_CLOSE_CONFIRM_MS);
+      if (!closed) {
+        error = await requestTabRemoval(tabId, TAB_CLOSE_CDP_TIMEOUT_MS) ?? error;
+        closed = await waitForTabGone(tabId, TAB_CLOSE_CONFIRM_MS);
+      }
+    }
+    if (closed) {
+      error = void 0;
+    } else {
+      const dialogType2 = guard.getDialogType();
+      error = error ?? `tab ${tabId} stayed open${dialogType2 ? ` (${dialogType2} dialog)` : ""}; the leave-site prompt could not be confirmed`;
+    }
+  } finally {
+    await guard.cleanup();
+  }
+  const dialogType = guard.getDialogType();
+  return { closed, ...dialogType !== void 0 ? { dialogType } : {}, dialogAccepted: guard.wasAccepted(), ...error !== void 0 ? { error } : {} };
+}
+async function isTabNavigated(tabId, targetUrl) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const hasPending = typeof tab.pendingUrl === "string" && tab.pendingUrl.length > 0;
+    return !hasPending && tab.url === targetUrl;
+  } catch {
+    return true;
+  }
+}
+async function waitForTabNavigated(tabId, targetUrl, timeoutMs) {
+  for (let elapsed = 0; ; elapsed += TAB_CLOSE_POLL_MS) {
+    if (await isTabNavigated(tabId, targetUrl)) return true;
+    if (elapsed >= timeoutMs) return false;
+    await closeDelay(TAB_CLOSE_POLL_MS);
+  }
+}
+async function updateTabUrlHandlingBeforeUnload(tabId, updateProperties) {
+  const guard = await armBeforeUnloadHandler(tabId);
+  try {
+    const tab = await chrome.tabs.update(tabId, updateProperties);
+    const targetUrl = updateProperties.url;
+    if (targetUrl !== void 0 && tab && tab.url !== targetUrl) {
+      const settled = await waitForTabNavigated(tabId, targetUrl, TAB_CLOSE_GRACE_MS);
+      if (!settled && guard.armed && (guard.getDialogType() === void 0 || guard.getDialogType() === "beforeunload")) {
+        await guard.acceptIfBeforeUnload();
+        await waitForTabNavigated(tabId, targetUrl, TAB_CLOSE_CONFIRM_MS);
+      }
+    }
+    return tab;
+  } finally {
+    await guard.cleanup();
+  }
+}
 function registerListeners() {
   chrome.tabs.onRemoved.addListener((tabId) => {
     attached.delete(tabId);
@@ -1340,6 +1482,20 @@ async function safeDetach(tabId) {
   } catch {
   }
 }
+async function closeOwnedTabId(tabId, reason) {
+  const outcome = await closeTabHandlingBeforeUnload(tabId);
+  if (!outcome.closed) {
+    console.warn(`[opencli] Tab ${tabId} still open after close request (${reason})${outcome.error ? `: ${outcome.error}` : ""}`);
+  }
+  return outcome;
+}
+function closeBlockedResult(cmdId, closedPage, tabId, outcome) {
+  return {
+    id: cmdId,
+    ok: false,
+    error: outcome?.error ?? `Tab ${closedPage ?? tabId} remained open after close request`
+  };
+}
 async function removeLeaseSession(leaseKey) {
   const existing = automationSessions.get(leaseKey);
   if (existing?.idleTimer) clearTimeout(existing.idleTimer);
@@ -1910,8 +2066,7 @@ async function replaceUnattachableOwnedTab(leaseKey) {
     preferOwnedTab(leaseKey, fresh.id);
     await safeDetach(oldTabId);
     evictTab(oldTabId);
-    await chrome.tabs.remove(oldTabId).catch(() => {
-    });
+    await closeOwnedTabId(oldTabId, `replaced by ${fresh.id}`);
     console.warn(`[opencli] Replaced unattachable owned tab ${oldTabId} with ${fresh.id} (session=${session.session})`);
   });
 }
@@ -2384,8 +2539,8 @@ async function handleTabs(cmd, leaseKey) {
         if (currentSession2?.preferredTabId === target.id) {
           await releaseLease(leaseKey, "tab close");
         } else {
-          await safeDetach(target.id);
-          await chrome.tabs.remove(target.id);
+          const outcome = await closeOwnedTabId(target.id, "tab close by index");
+          if (!outcome.closed) return closeBlockedResult(cmd.id, closedPage2, target.id, outcome);
         }
         return { id: cmd.id, ok: true, data: { closed: closedPage2 } };
       }
@@ -2412,8 +2567,8 @@ async function handleTabs(cmd, leaseKey) {
         if (session.preferredTabId === tabId2) {
           await releaseLease(leaseKey, "tab close");
         } else {
-          await safeDetach(tabId2);
-          await chrome.tabs.remove(tabId2);
+          const outcome = await closeOwnedTabId(tabId2, "tab close by page");
+          if (!outcome.closed) return closeBlockedResult(cmd.id, closedPage2, tabId2, outcome);
         }
         return { id: cmd.id, ok: true, data: { closed: closedPage2 } };
       }
@@ -2424,8 +2579,8 @@ async function handleTabs(cmd, leaseKey) {
       if (currentSession?.preferredTabId === tabId) {
         await releaseLease(leaseKey, "tab close");
       } else {
-        await safeDetach(tabId);
-        await chrome.tabs.remove(tabId);
+        const outcome = await closeOwnedTabId(tabId, "tab close");
+        if (!outcome.closed) return closeBlockedResult(cmd.id, closedPage, tabId, outcome);
       }
       return { id: cmd.id, ok: true, data: { closed: closedPage } };
     }
@@ -2580,8 +2735,10 @@ async function handleCloseWindow(cmd, leaseKey) {
         if (tab.groupId !== void 0 && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) {
           await chrome.tabs.ungroup(tabId);
         }
-        await safeDetach(tabId);
-        await chrome.tabs.remove(tabId);
+        const outcome = await closeOwnedTabId(tabId, "explicit close-owned-tab");
+        if (!outcome.closed) {
+          return closeBlockedResult(cmd.id, void 0, tabId, outcome);
+        }
         evictTab(tabId);
         await removeLeaseSession(leaseKey);
         return { id: cmd.id, ok: true, data: { closed: true, session: session.session, tabCleanup: "closed-owned-tab" } };
@@ -2679,13 +2836,12 @@ async function releaseLease(leaseKey, reason = "released") {
       await safeDetach(tabId);
       evictTab(tabId);
       if (hasOtherOwnedLease) {
-        await chrome.tabs.remove(tabId).catch(() => {
-        });
+        await closeOwnedTabId(tabId, `release lease (${reason}, sibling owned lease)`);
         console.log(`[opencli] Released owned tab lease ${tabId} (session=${session.session}, surface=${session.surface}, ${reason})`);
       } else if (await isLastBrowserTab(tabId)) {
         const idleUrl = await parkIdleInteractiveTab(tabId, session.windowId).catch(() => null);
         try {
-          await chrome.tabs.update(tabId, { url: idleUrl ?? BLANK_PAGE });
+          await updateTabUrlHandlingBeforeUnload(tabId, { url: idleUrl ?? BLANK_PAGE });
           await chrome.tabs.ungroup(tabId);
         } catch {
         }
@@ -2693,18 +2849,16 @@ async function releaseLease(leaseKey, reason = "released") {
       } else {
         const idleUrl = await parkIdleInteractiveTab(tabId, session.windowId).catch(() => null);
         if (idleUrl === null) {
-          await chrome.tabs.remove(tabId).catch(() => {
-          });
+          await closeOwnedTabId(tabId, `release lease (${reason}, no idle placeholder)`);
           console.log(`[opencli] Released owned tab lease ${tabId} (session=${session.session}, surface=${session.surface}, ${reason})`);
         } else {
           try {
-            const tab = await chrome.tabs.update(tabId, { url: idleUrl, active: true });
+            const tab = await updateTabUrlHandlingBeforeUnload(tabId, { url: idleUrl, active: true });
             const group = await ensureOwnedContainerGroup(getOwnedWindowRole(leaseKey), session.windowId, [tab.id ?? tabId]);
             if (group) session.windowId = group.windowId;
             console.log(`[opencli] Released owned tab lease ${tabId} as reusable placeholder (session=${session.session}, surface=${session.surface}, ${reason})`);
           } catch {
-            await chrome.tabs.remove(tabId).catch(() => {
-            });
+            await closeOwnedTabId(tabId, `release lease (${reason}, placeholder update failed)`);
             console.log(`[opencli] Released owned tab lease ${tabId} (session=${session.session}, surface=${session.surface}, ${reason})`);
           }
         }

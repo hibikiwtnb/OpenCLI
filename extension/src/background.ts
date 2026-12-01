@@ -628,6 +628,33 @@ async function safeDetach(tabId: number): Promise<void> {
   }
 }
 
+/**
+ * Single entry point for tab closes that OpenCLI itself started (#482). A page
+ * with a dirty form or a beforeunload handler makes Chrome show "Leave site?",
+ * which silently keeps the tab and its OpenCLI group alive; the executor arms
+ * CDP, auto-confirms only that prompt and verifies the tab is really gone.
+ */
+async function closeOwnedTabId(tabId: number, reason: string): Promise<executor.TabCloseOutcome> {
+  const outcome = await executor.closeTabHandlingBeforeUnload(tabId);
+  if (!outcome.closed) {
+    console.warn(`[opencli] Tab ${tabId} still open after close request (${reason})${outcome.error ? `: ${outcome.error}` : ''}`);
+  }
+  return outcome;
+}
+
+function closeBlockedResult(
+  cmdId: string,
+  closedPage: string | undefined,
+  tabId: number,
+  outcome?: executor.TabCloseOutcome,
+): Result {
+  return {
+    id: cmdId,
+    ok: false,
+    error: outcome?.error ?? `Tab ${closedPage ?? tabId} remained open after close request`,
+  };
+}
+
 async function removeLeaseSession(leaseKey: string): Promise<void> {
   const existing = automationSessions.get(leaseKey);
   if (existing?.idleTimer) clearTimeout(existing.idleTimer);
@@ -1423,7 +1450,7 @@ async function replaceUnattachableOwnedTab(leaseKey: string): Promise<void> {
     preferOwnedTab(leaseKey, fresh.id);
     await safeDetach(oldTabId);
     identity.evictTab(oldTabId);
-    await chrome.tabs.remove(oldTabId).catch(() => {});
+    await closeOwnedTabId(oldTabId, `replaced by ${fresh.id}`);
     console.warn(`[opencli] Replaced unattachable owned tab ${oldTabId} with ${fresh.id} (session=${session.session})`);
   });
 }
@@ -2018,8 +2045,8 @@ async function handleTabs(cmd: Command, leaseKey: string): Promise<Result> {
         if (currentSession?.preferredTabId === target.id) {
           await releaseLease(leaseKey, 'tab close');
         } else {
-          await safeDetach(target.id);
-          await chrome.tabs.remove(target.id);
+          const outcome = await closeOwnedTabId(target.id, 'tab close by index');
+          if (!outcome.closed) return closeBlockedResult(cmd.id, closedPage, target.id, outcome);
         }
         return { id: cmd.id, ok: true, data: { closed: closedPage } };
       }
@@ -2046,8 +2073,8 @@ async function handleTabs(cmd: Command, leaseKey: string): Promise<Result> {
         if (session.preferredTabId === tabId) {
           await releaseLease(leaseKey, 'tab close');
         } else {
-          await safeDetach(tabId);
-          await chrome.tabs.remove(tabId);
+          const outcome = await closeOwnedTabId(tabId, 'tab close by page');
+          if (!outcome.closed) return closeBlockedResult(cmd.id, closedPage, tabId, outcome);
         }
         return { id: cmd.id, ok: true, data: { closed: closedPage } };
       }
@@ -2058,8 +2085,8 @@ async function handleTabs(cmd: Command, leaseKey: string): Promise<Result> {
       if (currentSession?.preferredTabId === tabId) {
         await releaseLease(leaseKey, 'tab close');
       } else {
-        await safeDetach(tabId);
-        await chrome.tabs.remove(tabId);
+        const outcome = await closeOwnedTabId(tabId, 'tab close');
+        if (!outcome.closed) return closeBlockedResult(cmd.id, closedPage, tabId, outcome);
       }
       return { id: cmd.id, ok: true, data: { closed: closedPage } };
     }
@@ -2227,10 +2254,12 @@ async function handleCloseWindow(cmd: Command, leaseKey: string): Promise<Result
         if (tab.groupId !== undefined && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) {
           await chrome.tabs.ungroup(tabId);
         }
-        await safeDetach(tabId);
         // Do not evict identity or forget ownership if Chrome rejects removal:
         // the caller must be able to retry cleanup without repeating the site action.
-        await chrome.tabs.remove(tabId);
+        const outcome = await closeOwnedTabId(tabId, 'explicit close-owned-tab');
+        if (!outcome.closed) {
+          return closeBlockedResult(cmd.id, undefined, tabId, outcome);
+        }
         identity.evictTab(tabId);
         await removeLeaseSession(leaseKey);
         return { id: cmd.id, ok: true, data: { closed: true, session: session.session, tabCleanup: 'closed-owned-tab' } };
@@ -2340,13 +2369,13 @@ async function releaseLease(leaseKey: string, reason: string = 'released'): Prom
       await safeDetach(tabId);
       identity.evictTab(tabId);
       if (hasOtherOwnedLease) {
-        await chrome.tabs.remove(tabId).catch(() => {});
+        await closeOwnedTabId(tabId, `release lease (${reason}, sibling owned lease)`);
         console.log(`[opencli] Released owned tab lease ${tabId} (session=${session.session}, surface=${session.surface}, ${reason})`);
       } else if (await isLastBrowserTab(tabId)) {
         // Closing it would quit Chromium; leave one marked idle tab outside any group.
         const idleUrl = await parkIdleInteractiveTab(tabId, session.windowId).catch(() => null);
         try {
-          await chrome.tabs.update(tabId, { url: idleUrl ?? BLANK_PAGE });
+          await executor.updateTabUrlHandlingBeforeUnload(tabId, { url: idleUrl ?? BLANK_PAGE });
           await chrome.tabs.ungroup(tabId);
         } catch {}
         console.log(`[opencli] Released owned tab lease ${tabId} as the resident idle tab (session=${session.session}, surface=${session.surface}, ${reason})`);
@@ -2356,16 +2385,16 @@ async function releaseLease(leaseKey: string, reason: string = 'released'): Prom
         // disappears with its last tab and nothing idles in the browser.
         const idleUrl = await parkIdleInteractiveTab(tabId, session.windowId).catch(() => null);
         if (idleUrl === null) {
-          await chrome.tabs.remove(tabId).catch(() => {});
+          await closeOwnedTabId(tabId, `release lease (${reason}, no idle placeholder)`);
           console.log(`[opencli] Released owned tab lease ${tabId} (session=${session.session}, surface=${session.surface}, ${reason})`);
         } else {
           try {
-            const tab = await chrome.tabs.update(tabId, { url: idleUrl, active: true });
+            const tab = await executor.updateTabUrlHandlingBeforeUnload(tabId, { url: idleUrl, active: true });
             const group = await ensureOwnedContainerGroup(getOwnedWindowRole(leaseKey), session.windowId, [tab.id ?? tabId]);
             if (group) session.windowId = group.windowId;
             console.log(`[opencli] Released owned tab lease ${tabId} as reusable placeholder (session=${session.session}, surface=${session.surface}, ${reason})`);
           } catch {
-            await chrome.tabs.remove(tabId).catch(() => {});
+            await closeOwnedTabId(tabId, `release lease (${reason}, placeholder update failed)`);
             console.log(`[opencli] Released owned tab lease ${tabId} (session=${session.session}, surface=${session.surface}, ${reason})`);
           }
         }

@@ -118,7 +118,11 @@ function createChromeMock() {
       query,
       create,
       update,
-      remove: vi.fn(async (_tabId: number) => {}),
+      remove: vi.fn(async (tabId: number) => {
+        const idx = tabs.findIndex((entry) => entry.id === tabId);
+        if (idx !== -1) tabs.splice(idx, 1);
+        removeEmptyGroups();
+      }),
       get: vi.fn(async (tabId: number) => {
         const tab = tabs.find((entry) => entry.id === tabId);
         if (!tab) throw new Error(`Unknown tab ${tabId}`);
@@ -2846,5 +2850,97 @@ describe('background tab isolation', () => {
     await vi.advanceTimersByTimeAsync(5_000);
 
     expect(await retry).toMatchObject({ id: 'recover-container', ok: true });
+  });
+
+  it('auto-accepts beforeunload when close-owned-tab closes a dirty form tab', async () => {
+    const { chrome, tabs } = createChromeMock();
+    const debuggerListeners: Array<(source: { tabId?: number }, method: string, params: any) => void> = [];
+    (chrome.debugger.onEvent as any) = {
+      addListener: vi.fn((fn: any) => debuggerListeners.push(fn)),
+      removeListener: vi.fn((fn: any) => {
+        const idx = debuggerListeners.indexOf(fn);
+        if (idx !== -1) debuggerListeners.splice(idx, 1);
+      }),
+    };
+    chrome.tabs.remove = vi.fn(async (tabId: number) => {
+      for (const fn of debuggerListeners) {
+        fn({ tabId }, 'Page.javascriptDialogOpening', { type: 'beforeunload', message: 'Leave site?' });
+      }
+    });
+    chrome.debugger.sendCommand = vi.fn(async (target: any, method: string, params?: any) => {
+      if (method === 'Page.handleJavaScriptDialog' && params?.accept === true && target?.tabId) {
+        const idx = tabs.findIndex((entry) => entry.id === target.tabId);
+        if (idx !== -1) tabs.splice(idx, 1);
+      }
+      return {};
+    }) as any;
+    vi.stubGlobal('chrome', chrome);
+
+    const mod = await import('./background');
+    await mod.__test__.handleCommand({
+      id: 'open', action: 'tabs', op: 'new', url: 'https://form.example/', session: 'form-close',
+    });
+    const session = mod.__test__.getSession(browserKey('form-close'));
+    expect(session?.preferredTabId).toBeDefined();
+
+    const result = await mod.__test__.handleCommand({
+      id: 'close-form', action: 'close-owned-tab', session: 'form-close',
+    });
+
+    expect(result).toMatchObject({ ok: true, data: { closed: true, tabCleanup: 'closed-owned-tab' } });
+    expect(chrome.debugger.sendCommand).toHaveBeenCalledWith(
+      { tabId: session!.preferredTabId },
+      'Page.handleJavaScriptDialog',
+      { accept: true },
+    );
+    expect(mod.__test__.getSession(browserKey('form-close'))).toBeNull();
+  });
+
+  it('auto-accepts beforeunload during lease release when closing an owned tab', async () => {
+    const { chrome, tabs } = createChromeMock();
+    tabs.push({ id: 20, windowId: 2, url: 'https://other.example', title: 'other', active: true, status: 'complete', groupId: -1 });
+    const debuggerListeners: Array<(source: { tabId?: number }, method: string, params: any) => void> = [];
+    (chrome.debugger.onEvent as any) = {
+      addListener: vi.fn((fn: any) => debuggerListeners.push(fn)),
+      removeListener: vi.fn((fn: any) => {
+        const idx = debuggerListeners.indexOf(fn);
+        if (idx !== -1) debuggerListeners.splice(idx, 1);
+      }),
+    };
+    chrome.tabs.remove = vi.fn(async (tabId: number) => {
+      for (const fn of debuggerListeners) {
+        fn({ tabId }, 'Page.javascriptDialogOpening', { type: 'beforeunload', message: 'Leave site?' });
+      }
+    });
+    chrome.debugger.sendCommand = vi.fn(async (target: any, method: string, params?: any) => {
+      if (method === 'Page.handleJavaScriptDialog' && params?.accept === true && target?.tabId) {
+        const idx = tabs.findIndex((entry) => entry.id === target.tabId);
+        if (idx !== -1) tabs.splice(idx, 1);
+      }
+      return {};
+    }) as any;
+    vi.stubGlobal('chrome', chrome);
+
+    const mod = await import('./background');
+    await mod.__test__.handleCommand({
+      id: 'open-1', action: 'tabs', op: 'new', url: 'https://a.example/', session: 'lease-a',
+    });
+    const tabA = mod.__test__.getSession(browserKey('lease-a'))!.preferredTabId!;
+    await mod.__test__.handleCommand({
+      id: 'open-2', action: 'tabs', op: 'new', url: 'https://b.example/', session: 'lease-b',
+    });
+
+    const closeRes = await mod.__test__.handleCommand({
+      id: 'close-a', action: 'tabs', op: 'close', session: 'lease-a',
+    });
+
+    expect(closeRes).toMatchObject({ ok: true });
+    expect(chrome.debugger.sendCommand).toHaveBeenCalledWith(
+      { tabId: tabA },
+      'Page.handleJavaScriptDialog',
+      { accept: true },
+    );
+    expect(tabs.some((entry) => entry.id === tabA)).toBe(false);
+    expect(mod.__test__.getSession(browserKey('lease-a'))).toBeNull();
   });
 });

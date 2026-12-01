@@ -734,3 +734,163 @@ describe('cdp command deadline', () => {
     await assertion;
   });
 });
+
+describe('closeTabHandlingBeforeUnload', () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function createCloseMock(options?: {
+    hasBeforeUnload?: boolean;
+    blockingDialogType?: 'alert' | 'confirm' | 'prompt';
+    attachError?: Error;
+  }) {
+    const { chrome, debuggerApi, debuggerEventListeners } = createChromeMock();
+    let tabExists = true;
+    const tabs = chrome.tabs as typeof chrome.tabs & {
+      remove: ReturnType<typeof vi.fn>;
+    };
+    tabs.get = vi.fn(async (_tabId: number) => {
+      if (!tabExists) throw new Error('No tab with id');
+      return { id: 1, windowId: 1, url: 'https://example.com/form' };
+    });
+    tabs.remove = vi.fn(async (_tabId: number) => {
+      if (options?.hasBeforeUnload) {
+        for (const fn of debuggerEventListeners) {
+          fn({ tabId: 1 }, 'Page.javascriptDialogOpening', { type: 'beforeunload', message: 'Leave site?' });
+        }
+        return;
+      }
+      if (options?.blockingDialogType) {
+        for (const fn of debuggerEventListeners) {
+          fn({ tabId: 1 }, 'Page.javascriptDialogOpening', { type: options.blockingDialogType, message: 'Blocked' });
+        }
+        return;
+      }
+      tabExists = false;
+    });
+
+    if (options?.attachError) {
+      debuggerApi.attach = vi.fn(async () => {
+        throw options.attachError!;
+      });
+    } else {
+      debuggerApi.sendCommand = vi.fn(async (_target: unknown, method: string, params?: any) => {
+        if (method === 'Page.handleJavaScriptDialog' && params?.accept === true && options?.hasBeforeUnload) {
+          tabExists = false;
+        }
+        return {};
+      }) as typeof debuggerApi.sendCommand;
+    }
+
+    (debuggerApi.onEvent as typeof debuggerApi.onEvent & { removeListener?: ReturnType<typeof vi.fn> }).removeListener = vi.fn(
+      (fn: (source: { tabId?: number }, method: string, params: any) => void) => {
+        const idx = debuggerEventListeners.indexOf(fn);
+        if (idx !== -1) debuggerEventListeners.splice(idx, 1);
+      },
+    );
+
+    return { chrome, debuggerApi, tabs };
+  }
+
+  it('closes a normal tab without beforeunload', async () => {
+    const { chrome, debuggerApi, tabs } = createCloseMock();
+    vi.stubGlobal('chrome', chrome);
+
+    const mod = await import('./cdp');
+    const outcome = await mod.closeTabHandlingBeforeUnload(1);
+
+    expect(outcome).toEqual({ closed: true, dialogAccepted: false });
+    expect(tabs.remove).toHaveBeenCalledWith(1);
+    expect(debuggerApi.sendCommand).toHaveBeenCalledWith({ tabId: 1 }, 'Page.enable');
+    expect(debuggerApi.sendCommand).not.toHaveBeenCalledWith({ tabId: 1 }, 'Page.handleJavaScriptDialog', expect.anything());
+    expect(debuggerApi.detach).toHaveBeenCalledWith({ tabId: 1 });
+  });
+
+  it('auto-accepts a beforeunload dialog and confirms the tab closed', async () => {
+    const { chrome, debuggerApi } = createCloseMock({ hasBeforeUnload: true });
+    vi.stubGlobal('chrome', chrome);
+
+    const mod = await import('./cdp');
+    const outcome = await mod.closeTabHandlingBeforeUnload(1);
+
+    expect(outcome).toEqual({ closed: true, dialogType: 'beforeunload', dialogAccepted: true });
+    expect(debuggerApi.sendCommand).toHaveBeenCalledWith(
+      { tabId: 1 },
+      'Page.handleJavaScriptDialog',
+      { accept: true },
+    );
+    expect(debuggerApi.detach).toHaveBeenCalledWith({ tabId: 1 });
+  });
+
+  it('does not auto-accept non-beforeunload dialogs such as alert', async () => {
+    vi.useFakeTimers();
+    const { chrome, debuggerApi } = createCloseMock({ blockingDialogType: 'alert' });
+    vi.stubGlobal('chrome', chrome);
+
+    const mod = await import('./cdp');
+    const pending = mod.closeTabHandlingBeforeUnload(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const outcome = await pending;
+
+    expect(outcome.closed).toBe(false);
+    expect(outcome.dialogType).toBe('alert');
+    expect(outcome.dialogAccepted).toBe(false);
+    expect(debuggerApi.sendCommand).not.toHaveBeenCalledWith({ tabId: 1 }, 'Page.handleJavaScriptDialog', expect.anything());
+  });
+
+  it('still closes a non-debuggable tab when debugger attach fails', async () => {
+    const { chrome, tabs } = createCloseMock({ attachError: new Error('Cannot access a chrome:// URL') });
+    vi.stubGlobal('chrome', chrome);
+
+    const mod = await import('./cdp');
+    const outcome = await mod.closeTabHandlingBeforeUnload(1);
+
+    expect(outcome).toEqual({ closed: true, dialogAccepted: false });
+    expect(tabs.remove).toHaveBeenCalledWith(1);
+  });
+
+  it('auto-accepts beforeunload when parking an owned tab via updateTabUrlHandlingBeforeUnload', async () => {
+    const { chrome, debuggerApi, debuggerEventListeners } = createChromeMock();
+    let pendingUrl: string | undefined;
+    const tabs = chrome.tabs as typeof chrome.tabs & {
+      update: ReturnType<typeof vi.fn>;
+    };
+    tabs.get = vi.fn(async (_tabId: number) => ({
+      id: 1,
+      windowId: 1,
+      url: pendingUrl ? 'https://example.com/form' : 'about:blank',
+      ...(pendingUrl ? { pendingUrl } : {}),
+    }));
+    tabs.update = vi.fn(async (_tabId: number, props: { url?: string }) => {
+      pendingUrl = props.url;
+      for (const fn of debuggerEventListeners) {
+        fn({ tabId: 1 }, 'Page.javascriptDialogOpening', { type: 'beforeunload', message: 'Leave site?' });
+      }
+      return { id: 1, windowId: 1, url: 'https://example.com/form', pendingUrl };
+    });
+    debuggerApi.sendCommand = vi.fn(async (_target: unknown, method: string, params?: any) => {
+      if (method === 'Page.handleJavaScriptDialog' && params?.accept === true) {
+        pendingUrl = undefined;
+      }
+      return {};
+    }) as typeof debuggerApi.sendCommand;
+    (debuggerApi.onEvent as typeof debuggerApi.onEvent & { removeListener?: ReturnType<typeof vi.fn> }).removeListener = vi.fn();
+    vi.stubGlobal('chrome', chrome);
+
+    const mod = await import('./cdp');
+    await mod.updateTabUrlHandlingBeforeUnload(1, { url: 'about:blank' });
+
+    expect(debuggerApi.sendCommand).toHaveBeenCalledWith(
+      { tabId: 1 },
+      'Page.handleJavaScriptDialog',
+      { accept: true },
+    );
+    expect(pendingUrl).toBeUndefined();
+  });
+});
