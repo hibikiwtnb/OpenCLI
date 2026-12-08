@@ -131,10 +131,12 @@ function labelIdsFromMessages(messages) {
 }
 
 export function parseBatchView(body) {
-  if (!Array.isArray(body) || body.length !== 19) {
+  if (!Array.isArray(body) || body.length < 19) {
     throw new CommandExecutionError('Gmail batch-view response had an unexpected shape');
   }
-  const rows = Array.isArray(body[2]) ? body[2] : [];
+  // Newer responses (20 entries) move the thread list from body[2] to body[19][0][1].
+  const rows = Array.isArray(body[2]) ? body[2]
+    : Array.isArray(body[19]?.[0]?.[1]) ? body[19][0][1] : [];
   return rows.map((wrapper, index) => {
     const record = Array.isArray(wrapper?.[0]) ? wrapper[0] : null;
     if (!record || record.length < 5) {
@@ -176,7 +178,7 @@ function labelCounts(value) {
 }
 
 export function parseLabels(body) {
-  if (!Array.isArray(body) || body.length !== 19) {
+  if (!Array.isArray(body) || body.length < 19) {
     throw new CommandExecutionError('Gmail batch-view response had an unexpected shape');
   }
   const counts = labelCounts(body[6]);
