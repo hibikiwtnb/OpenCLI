@@ -5,6 +5,41 @@
 > 或者在任意页面上跑 Browser Use —— 导航、填表单、点击、抓取、自动化。
 
 [![English](https://img.shields.io/badge/docs-English-1D4ED8?style=flat-square)](./README.md)
+
+> **改版说明：** 本仓库（`hibikiwtnb/OpenCLI`）是基于 [`jackwener/OpenCLI`](https://github.com/jackwener/OpenCLI)（已同步至上游 `v2.0.3`）的定制改版，重点增强了浏览器生命周期管理、Bridge 自动恢复与适配器兼容性修复。
+
+## 本仓库改版内容（相对上游）
+
+相对上游 `jackwener/OpenCLI`，本改版包含以下定制功能与修复：
+
+### 1. 单一 `OpenCLI Browser` 标签组与 Owned Tab 生命周期管理
+- **在现有窗口维护单一标签组**：将所有 OpenCLI 托管标签页统一收拢在现有普通浏览器窗口的单个 `OpenCLI Browser` 标签组中，不再反复打开新窗口或散落多个分组。
+- **释放即清理**：释放（release）托管标签页时直接关闭多余标签，仅保留最后一个未分组的 `about:blank` 标签页。
+- **自动确认 `beforeunload` 弹窗**：关闭或停放（park）托管标签页时自动接受 `beforeunload` 对话框，防止页面弹窗卡死清理流程。
+- **Chrome 调用超时保护（`chrome_call_timeout`）**：为 Chrome 窗口/标签页创建调用加上超时限制，避免浏览器 API 卡死时无限阻塞，超时后明确返回 `chrome_call_timeout`。
+
+### 2. 可选浏览器启动器与残留标签组清理
+- **Bridge 断开时自动拉起浏览器**：可通过 `~/.opencli/browser-launcher.json`（或 `$OPENCLI_CONFIG_DIR/browser-launcher.json`）配置浏览器启动与重启命令：
+  ```json
+  {
+    "start": ["systemctl", "--user", "start", "chromium.service"],
+    "restart": ["systemctl", "--user", "restart", "chromium.service"],
+    "profileDir": "/path/to/chromium/Default",
+    "unbindBoundSessions": true
+  }
+  ```
+- **清理 Chromium 残留保存分组（`opencli browser clean-saved-groups`）**：配置 `profileDir`（或通过 `--profile-dir <dir>` 传入）后，OpenCLI 会在浏览器停止状态下清理 Chromium `Sync Data/LevelDB` 中残留的 `"OpenCLI Browser"` 保存分组记录，避免每次重启在书签栏越积越多。
+
+### 3. 分级 Bridge 恢复与用户标签解绑重试
+- **分级自动恢复**：当 Browser Bridge 无响应或未连接时，按顺序分级恢复：重启 daemon -> 执行 launcher `start` -> 执行 launcher `restart`。
+- **可选 `unbindBoundSessions`**：在 `browser-launcher.json` 启用 `"unbindBoundSessions": true` 后，若命令需要 OpenCLI 托管标签页但当前 session 绑定在用户标签页上，会自动关闭并解绑该 session 窗口，随后在托管标签页上重试一次。
+
+### 4. 原生输入前置聚焦与不可附加标签页替换
+- **隐藏标签页前置聚焦**：执行原生输入（native input）前自动将隐藏标签页切到前台并聚焦窗口（含轮询确认）。
+- **替换不可附加的托管标签页**：当托管标签页发生 `attach_failed` 时，自动在相同 URL 新建标签页替换。
+
+### 5. 适配器修复
+- **Gmail**：兼容并接受 20 条记录的 `batch-view` 响应（会话位于 `body[19]`）。
 [![npm](https://img.shields.io/npm/v/@jackwener/opencli?style=flat-square)](https://www.npmjs.com/package/@jackwener/opencli)
 [![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-Install_extension-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk)
 [![Node.js Version](https://img.shields.io/node/v/@jackwener/opencli?style=flat-square)](https://nodejs.org)

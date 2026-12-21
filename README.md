@@ -5,6 +5,41 @@
 > Or run Browser Use against any page — navigate, fill forms, click, extract, automate.
 
 [![中文文档](https://img.shields.io/badge/docs-%E4%B8%AD%E6%96%87-0F766E?style=flat-square)](./README.zh-CN.md)
+
+> **Fork Notice:** This repository (`hibikiwtnb/OpenCLI`) is a customized fork of [`jackwener/OpenCLI`](https://github.com/jackwener/OpenCLI) (synced with upstream `v2.0.3`) focused on deterministic browser lifecycle management, automatic Bridge recovery, and adapter fixes.
+
+## What Changed in This Fork
+
+Compared to upstream `jackwener/OpenCLI`, this fork includes the following changes:
+
+### 1. Single `OpenCLI Browser` Tab Group & Owned Tab Lifecycle
+- **Single tab group in existing window**: Keeps all OpenCLI-owned tabs inside one `OpenCLI Browser` tab group in an existing normal browser window instead of spawning extra windows or scattered groups.
+- **Clean release behavior**: Closing or releasing owned tabs removes extra tabs and keeps only a single ungrouped `about:blank` tab.
+- **Auto-accept `beforeunload` dialogs**: Automatically accepts `beforeunload` prompts when closing or parking owned tabs so teardown does not hang.
+- **Bounded Chrome calls (`chrome_call_timeout`)**: Wraps Chrome window/tab creation calls with timeouts so a stuck browser API call fails cleanly as `chrome_call_timeout` instead of hanging indefinitely.
+
+### 2. Optional Browser Launcher & Saved Group Cleanup
+- **Auto-start browser when Bridge is absent**: Configure `~/.opencli/browser-launcher.json` (or `$OPENCLI_CONFIG_DIR/browser-launcher.json`) to let OpenCLI start or restart your browser automatically when the Browser Bridge is disconnected:
+  ```json
+  {
+    "start": ["systemctl", "--user", "start", "chromium.service"],
+    "restart": ["systemctl", "--user", "restart", "chromium.service"],
+    "profileDir": "/path/to/chromium/Default",
+    "unbindBoundSessions": true
+  }
+  ```
+- **Saved tab-group cleanup (`opencli browser clean-saved-groups`)**: When `profileDir` is configured (or passed via `--profile-dir <dir>`), OpenCLI removes stale saved `"OpenCLI Browser"` tab-group entries from Chromium's `Sync Data/LevelDB` while the browser is stopped, preventing duplicate pinned group chips across restarts.
+
+### 3. Escalating Bridge Recovery & User-Tab Unbind Retry
+- **Escalating recovery**: When the Browser Bridge is unresponsive or disconnected, OpenCLI escalates recovery automatically: restart daemon -> run launcher `start` -> run launcher `restart`.
+- **Optional `unbindBoundSessions`**: When `"unbindBoundSessions": true` is enabled in `browser-launcher.json`, if a command requiring an OpenCLI-owned tab fails because the session is bound to a user tab, OpenCLI closes/unbinds that bound session window and retries once on an owned tab.
+
+### 4. Native Input Focus & Unattachable Tab Replacement
+- **Bring hidden tabs to front**: Automatically activates hidden tabs and focuses the browser window (with polling) before native input actions.
+- **Replace unattachable owned tabs**: If attaching to an owned tab fails (`attach_failed`), OpenCLI replaces it with a fresh tab at the same URL.
+
+### 5. Adapter Fixes
+- **Gmail**: Accepts 20-entry `batch-view` responses where threads appear at `body[19]`.
 [![npm](https://img.shields.io/npm/v/@jackwener/opencli?style=flat-square)](https://www.npmjs.com/package/@jackwener/opencli)
 [![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-Install_extension-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk)
 [![Node.js Version](https://img.shields.io/node/v/@jackwener/opencli?style=flat-square)](https://nodejs.org)
