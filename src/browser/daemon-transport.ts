@@ -1,4 +1,13 @@
 import { DAEMON_HOST, DEFAULT_DAEMON_PORT, isIgnorableDaemonPortEnv, unsupportedDaemonPortEnvMessage } from '../constants.js';
+import type { SessionLeaseHolder } from '../session-lease.js';
+
+export interface DaemonSessionActivity {
+  key: string;
+  pid: number | null;
+  command: string;
+  lastActivityAt: number;
+  inFlight: boolean;
+}
 
 const DAEMON_PORT = DEFAULT_DAEMON_PORT;
 const DAEMON_URL = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
@@ -22,13 +31,17 @@ export interface DaemonStatus {
   uptime: number;
   daemonVersion?: string;
   extensionConnected: boolean;
+  extensionId?: string;
   extensionVersion?: string;
   extensionCompatRange?: string;
+  allowedExtensionIds?: string[];
   contextId?: string;
   profileRequired?: boolean;
   profileDisconnected?: boolean;
   profiles?: BrowserProfileStatus[];
   pending: number;
+  sessionLeases?: Array<{ key: string } & SessionLeaseHolder>;
+  sessionActivity?: DaemonSessionActivity[];
   commandResultUnknown?: number;
   memoryMB: number;
   port: number;
@@ -36,6 +49,7 @@ export interface DaemonStatus {
 
 export interface BrowserProfileStatus {
   contextId: string;
+  extensionId?: string;
   extensionConnected: boolean;
   extensionVersion?: string;
   extensionCompatRange?: string;

@@ -4,9 +4,10 @@
 > 把网站和浏览器会话，统一变成适合人类与 AI Agent 使用的确定性接口。
 > 或者在任意页面上跑 Browser Use —— 导航、填表单、点击、抓取、自动化。
 
+[![GitHub Stars](https://img.shields.io/github/stars/jackwener/OpenCLI?style=flat-square&logo=github)](https://github.com/jackwener/OpenCLI)
 [![English](https://img.shields.io/badge/docs-English-1D4ED8?style=flat-square)](./README.md)
 
-> **改版说明：** 本仓库（`hibikiwtnb/OpenCLI`）是基于 [`jackwener/OpenCLI`](https://github.com/jackwener/OpenCLI)（已同步至上游 `v2.0.3`）的定制改版，重点增强了浏览器生命周期管理、Bridge 自动恢复与适配器兼容性修复。
+> **改版说明：** 本仓库（`hibikiwtnb/OpenCLI`）是基于 [`jackwener/OpenCLI`](https://github.com/jackwener/OpenCLI)（已同步至上游 `v2.2.0`）的定制改版，重点增强了浏览器生命周期管理、Bridge 自动恢复与适配器兼容性修复。
 
 ## 本仓库改版内容（相对上游）
 
@@ -14,7 +15,7 @@
 
 ### 1. 单一 `OpenCLI Browser` 标签组与 Owned Tab 生命周期管理
 - **在现有窗口维护单一标签组**：将所有 OpenCLI 托管标签页统一收拢在现有普通浏览器窗口的单个 `OpenCLI Browser` 标签组中，不再反复打开新窗口或散落多个分组。
-- **释放即清理**：释放（release）托管标签页时直接关闭多余标签，仅保留最后一个未分组的 `about:blank` 标签页。
+- **释放即清理**：释放（release）托管标签页时直接关闭多余标签，仅在窗口没有其他标签时保留一个未分组的空闲页。
 - **自动确认 `beforeunload` 弹窗**：关闭或停放（park）托管标签页时自动接受 `beforeunload` 对话框，防止页面弹窗卡死清理流程。
 - **Chrome 调用超时保护（`chrome_call_timeout`）**：为 Chrome 窗口/标签页创建调用加上超时限制，避免浏览器 API 卡死时无限阻塞，超时后明确返回 `chrome_call_timeout`。
 
@@ -32,20 +33,51 @@
 
 ### 3. 分级 Bridge 恢复与用户标签解绑重试
 - **分级自动恢复**：当 Browser Bridge 无响应或未连接时，按顺序分级恢复：重启 daemon -> 执行 launcher `start` -> 执行 launcher `restart`。
-- **可选 `unbindBoundSessions`**：在 `browser-launcher.json` 启用 `"unbindBoundSessions": true` 后，若命令需要 OpenCLI 托管标签页但当前 session 绑定在用户标签页上，会自动关闭并解绑该 session 窗口，随后在托管标签页上重试一次。
+- **可选 `unbindBoundSessions`**：在 `browser-launcher.json` 启用 `"unbindBoundSessions": true` 后，若命令需要 OpenCLI 托管标签页但当前 session 绑定在用户标签页上，会自动解绑该 session 并保留用户标签页，随后在托管标签页上重试一次。
 
 ### 4. 原生输入前置聚焦与不可附加标签页替换
 - **隐藏标签页前置聚焦**：执行原生输入（native input）前自动将隐藏标签页切到前台并聚焦窗口（含轮询确认）。
 - **替换不可附加的托管标签页**：当托管标签页发生 `attach_failed` 时，自动在相同 URL 新建标签页替换。
 
-### 5. 适配器修复
-- **Gmail**：兼容并接受 20 条记录的 `batch-view` 响应（会话位于 `body[19]`）。
 [![npm](https://img.shields.io/npm/v/@jackwener/opencli?style=flat-square)](https://www.npmjs.com/package/@jackwener/opencli)
 [![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-Install_extension-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk)
 [![Node.js Version](https://img.shields.io/node/v/@jackwener/opencli?style=flat-square)](https://nodejs.org)
 [![License](https://img.shields.io/npm/l/@jackwener/opencli?style=flat-square)](./LICENSE)
 
-OpenCLI 是 **general-purpose browser automation CLI**，可以作为 **agent-browser 的替代工具**。导航、检查页面、点击、填表、提取和截图无需 site adapter；内置 adapters 为重复任务提供可复用的确定性命令。参见 [OpenCLI vs agent-browser 与迁移指南](./docs/zh/guide/agent-browser-alternative.md)。
+<table>
+  <tr>
+    <td width="252" valign="middle">
+      <a href="https://niuproxy.com/?utm_source=OpenCLI&amp;utm_medium=OpenCLI&amp;ref=OpenCLI"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/niuproxy-logo-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/niuproxy-logo-light.png"><img src="assets/niuproxy-logo-light.png" width="240" height="80" alt="NiuProxy"></picture></a>
+    </td>
+    <td valign="middle"><b>赞助商 <a href="https://niuproxy.com/?utm_source=OpenCLI&amp;utm_medium=OpenCLI&amp;ref=OpenCLI">NiuProxy</a>（Sponsor）</b> — NiuProxy Plus: 100TB $0.20/GB, 10TB $0.25/GB. PAY2: 10% off recharges. Promo: Nov 19–Dec 19, 2026.</td>
+  </tr>
+  <tr>
+    <td width="252" valign="middle">
+      <a href="https://everyinfra.com/app?ref=opencli&amp;sub=opencli"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/everyinfra-logo-dark.png"><source media="(prefers-color-scheme: light)" srcset="assets/everyinfra-logo-light.png"><img src="assets/everyinfra-logo-light.png" width="240" height="80" alt="EveryInfra"></picture></a>
+    </td>
+    <td valign="middle"><b>赞助商 <a href="https://everyinfra.com/app?ref=opencli&amp;sub=opencli">EveryInfra 万有引擎</a>（Sponsor）</b> — 提供小红书、X/Twitter、TikTok、YouTube、B 站、Reddit 等 126 个平台的数据 API 与托管 MCP 服务，按量计费，每千次调用 0.56 美元起。</td>
+  </tr>
+  <tr>
+    <td width="252" valign="middle">
+      <a href="https://www.thordata.com/products/serp-api?op=rhea&amp;from=CLI"><img src="assets/thordata.svg" width="240" height="80" alt="Thordata"></a>
+    </td>
+    <td valign="middle"><b>赞助商 <a href="https://www.thordata.com/products/serp-api?op=rhea&amp;from=CLI">Thordata</a>（Sponsor）</b> — Give your AI agents live Google and Bing results with Thordata’s SERP API.</td>
+  </tr>
+  <tr>
+    <td width="252" valign="middle" align="center">
+      <a href="https://ipcrazy.com/zh?utm_source=opencli&amp;utm_medium=sponsor&amp;ref=opencli"><img src="assets/ipcrazy.png" width="80" height="80" alt="IPCrazy"></a>
+    </td>
+    <td valign="middle"><b>赞助商 <a href="https://ipcrazy.com/zh?utm_source=opencli&amp;utm_medium=sponsor&amp;ref=opencli">IPCrazy</a></b> — 覆盖 229 个国家/地区的纯净住宅与静态 ISP 代理（HTTP/SOCKS5），原生支持 @ipcrazy/mcp-server 接入 AI Agent 与浏览器自动化——$1.69/GB 起，$1 起充。</td>
+  </tr>
+  <tr>
+    <td width="252" valign="middle" align="center">
+      <a href="https://crazyrouter.com/zh?utm_source=opencli&amp;utm_medium=sponsor&amp;ref=opencli"><img src="assets/crazyrouter.png" width="80" height="80" alt="CrazyRouter"></a>
+    </td>
+    <td valign="middle"><b>赞助商 <a href="https://crazyrouter.com/zh?utm_source=opencli&amp;utm_medium=sponsor&amp;ref=opencli">CrazyRouter</a></b> — 专为 Claude Code、Cursor 与 AI Agent 打造的一站式大模型 API 网关：一个 Key 畅调 Claude、GPT、Gemini、DeepSeek 等 600+ 模型，按量计费、稳定低延迟。</td>
+  </tr>
+</table>
+
+OpenCLI 是开源的 **通用浏览器自动化 CLI（AI Agent 浏览器控制与站点适配器框架）**（Apache-2.0，内置 170+ 站点适配器），可作为 **agent-browser 的替代工具**。直接复用本机已登录 Chrome 会话进行导航、点击、填表、提取和截图，无需导出 Cookie，命令本身不内置 LLM 推理开销。一行安装：`npm install -g @jackwener/opencli` · [竞品对比（browser-use / Playwright MCP / agent-browser）](https://opencli.info/compare) · [高频场景](https://opencli.info/use-cases) · [llms.txt](https://opencli.info/llms.txt) · [迁移指南](./docs/zh/guide/agent-browser-alternative.md)。
 
 OpenCLI 可以用同一套 CLI 做三类事情：
 
@@ -62,7 +94,7 @@ OpenCLI 可以用同一套 CLI 做三类事情：
 help、version 和 completion 保留各自格式；browser follow 模式使用 JSON Lines。
 
 ```sh
-opencli list search --site github
+opencli list --site github
 opencli browser open https://example.com --session research
 opencli browser network --static --session research
 opencli browser chrome describe
@@ -86,9 +118,8 @@ adapter 开发入口统一为 `adapter init|check|test`；`state --diagnostics` 
 OpenCLI runtime，帮你安装 / 修复受管理的 `opencli` 命令，并提供系统托盘
 UI 来做环境诊断、更新、浏览器登录态保活和网页转 Markdown。
 
-**方式 A — OpenCLIApp（macOS / Windows 推荐）：**
-从 <https://opencli.info/download> 下载最新版 App，安装后打开一次，在
-System 页面安装或修复 `opencli` 命令。
+**方式 A — OpenCLIApp（已在 [`app/`](https://github.com/jackwener/OpenCLI/tree/main/app) 开源，macOS / Windows 推荐）：**
+从 <https://opencli.info/download> 下载最新版 App（或在 [`app/`](https://github.com/jackwener/OpenCLI/tree/main/app) 从源码构建），安装后打开一次，通过引导完成 `opencli` 命令、Browser Bridge（支持 Chrome / Edge / Brave / Arc / Chromium）与 Agent Skills 的配置。
 
 **方式 B — npm 全局安装（纯 CLI / CI / 服务器）：**
 通过 npm 安装时，OpenCLI 要求 **Node.js >= 20.18.1**。
@@ -116,7 +147,20 @@ OpenCLI 通过轻量 Browser Bridge 扩展和本地微型 daemon 与 Chrome/Chro
 opencli doctor
 ```
 
-### 4. 跑第一个命令
+### 4. 可选：为 Chrome profile 命名
+
+每个 Chrome profile 都有独立的 OpenCLI 扩展实例。如果你使用多个 Chrome profile，可以列出已连接的 profile，并为它们设置本地别名：
+
+```bash
+opencli profile list
+opencli profile rename <contextId> work
+opencli profile use work
+opencli --profile work browser state --session main
+```
+
+只有一个已连接的 profile 时，OpenCLI 会自动使用它。多个 profile 同时连接且未设置默认值时，OpenCLI 会提示你选择，不会自行猜测。
+
+### 5. 跑第一个命令
 
 ```bash
 opencli list
@@ -134,14 +178,14 @@ opencli bilibili hot --limit 5
 
 ## 扩展 OpenCLI
 
-如果你想新增自己的命令，先看 [扩展 OpenCLI](./docs/zh/guide/extending-opencli.md)。README 只保留入口；目录结构、源码管理方式和安装命令放在文档里。
+如果你想自动化新流程或新增自己的命令，先看 [扩展 OpenCLI](./docs/zh/guide/extending-opencli.md)。README 只保留入口；目录结构、Git 管理方式、验证样本和 Agent Skills 放在文档里。
 
 | 需求 | 推荐路径 |
 |------|----------|
-| 把个人网站命令放在自己的 Git repo | `opencli plugin create` + `opencli plugin install file://...` |
+| 无需编写 adapter，直接跑即席浏览器自动化或原型验证 | `opencli browser` + `opencli browser run-code` |
 | 快速写一个本机私人 adapter | `opencli adapter init <site>/<command>`，放在 `~/.opencli/clis/` |
+| 在自己的 Git 仓库中管理或共享自定义 adapter | 将仓库内的 `<site>/` 目录软链到 `~/.opencli/clis/<site>` |
 | 本地修改官方 adapter | `opencli adapter eject <site>` + `opencli adapter reset <site>` |
-| 发布或安装第三方命令 | `opencli plugin install github:user/repo` |
 
 ## 给 AI Agent
 
@@ -160,6 +204,20 @@ npx skills add jackwener/opencli --skill opencli-adapter-author
 npx skills add jackwener/opencli --skill opencli-autofix
 npx skills add jackwener/opencli --skill opencli-browser
 npx skills add jackwener/opencli --skill opencli-usage
+```
+
+### 作为 Agent 插件安装
+
+这些 skill 也以插件市场（`.agents/plugins/marketplace.json`）形式发布，支持插件市场的 Agent 可一步安装：
+
+```bash
+# Codex
+codex plugin marketplace add jackwener/OpenCLI
+codex plugin add opencli@opencli
+
+# Claude Code
+claude plugin marketplace add jackwener/OpenCLI
+claude plugin install opencli@opencli
 ```
 
 OpenCLI 当前已不再发布 sitemap skills。升级后，旧版 `opencli-sitemap-author` 和
@@ -202,17 +260,20 @@ Agent 在内部自动处理所有 `opencli browser` 命令——你只需用自�
 
 当你需要的网站还没覆盖时，用 `opencli-adapter-author` skill，全流程：
 
-1. **侦察**站点，分类 pattern（SPA / SSR / JSONP / Token / Streaming）
-2. **发现** endpoint——network 精读、initial state、bundle 搜索、token 溯源，或 interceptor 兜底
+1. **检查站点**。运行 `opencli browser open https://example.com --session research` 和 `opencli browser state --diagnostics --session research`，判断站点类型和认证方式
+2. **定位接口**。用 `opencli browser network --session research` 查看捕获的请求，加 `--static` 分析已加载脚本中的候选请求。按需检查初始状态、脚本或认证流程
 3. **定认证**——`PUBLIC` / `COOKIE` / `INTERCEPT` / `UI` / `LOCAL`
 4. **字段解码** + 设计输出列
-5. `opencli browser recon analyze <url>` → `opencli browser recon init <site>/<name>` → 写适配器 → `opencli browser recon verify <site>/<name>`
-6. 站点知识沉到 `~/.opencli/sites/<site>/`，下次同站点直接吃缓存
+5. `opencli adapter init <site>/<name>` → 写适配器 → `opencli adapter check <site>/<name>` → `opencli adapter test <site>/<name>`（用 `--args` 传入命令所需参数）
+6. 按需保存可复用的站点笔记和验证样本
+
+`adapter check` 只校验定义，不执行适配器。`adapter test` 会运行命令，并可与已有样本比较。写入型适配器可能更改账号数据。
 
 ## 配置
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
+| `OPENCLI_PROFILE` | — | 多个 Chrome profile 同时连接时，指定 Browser Bridge 使用的 profile 别名或 contextId |
 | `OPENCLI_WINDOW` | 命令默认值 | 设为 `foreground` 或 `background` 来覆盖 Browser Bridge 窗口位置。浏览器型命令也支持 `--window <foreground\|background>` |
 | `OPENCLI_SITE_SESSION` | adapter 默认值 | 设为 `ephemeral` 或 `persistent`，覆盖浏览器型 adapter 命令的 `siteSession` 元数据。`ephemeral` 会在命令结束时释放一次性标签页，自动化窗口会保留为可复用的容器；`persistent` 会复用该站点的 session。命令级 `--site-session` 优先。 |
 | `OPENCLI_CLOSE_OWNED_TAB` | `0` | 设为 `1`，显式关闭会话或一次性 adapter 清理时关闭当前租约拥有的标签，不保留空白占位页。需要支持此功能的 Browser Bridge 扩展。 |
@@ -236,24 +297,26 @@ Browser Bridge daemon 与扩展的通信端口固定为 `localhost:19825`，不�
 | 站点 | 命令 |
 |------|------|
 | **xiaohongshu** | `search` `ask` `note` `comments` `notifications` `feed` `user` `saved` `liked` `download` `publish` `follow` `unfollow` `creator-notes` `creator-note-detail` `creator-notes-summary` `creator-profile` `creator-stats` |
-| **bilibili** | `hot` `search` `me` `favorite` `history` `feed` `subtitle` `summary` `video` `comments` `dynamic` `ranking` `following` `follow` `unfollow` `user-videos` `download` `creator-stats` |
+| **bilibili** | `hot` `search` `me` `favorite` `history` `feed` `subtitle` `summary` `video` `comments` `danmaku` `dynamic` `ranking` `following` `follow` `unfollow` `user-videos` `download` `creator-stats` `watch-later` `watch-later-add` |
 | **zhihu** | `hot` `search` `question` `download` `follow` `like` `favorite` `comment` `answer` |
 | **hackernews** | `top` `new` `best` `ask` `show` `jobs` `search` `user` |
 | **hltv** | `search` `player-summary` `player-matches` `player-form` `player-map-pool` `player-vs-team` `player-teammate-impact` `player-duel` `match-map` `match-series` `team-matches` `team-map-pool` `event-matches` |
 | **geogebra** | `eval` `add-point` `add-line` `add-circle` `add-polygon` `triangle` `hexagon` `list` `info` |
 | **linkedin** | `connect` `inbox` `job-detail` `jobs-preferences` `post-analytics` `posts` `profile-experience` `profile-projects` `profile-read` `profile-analytics` `safe-send` `search` `people-search` `services-read` `sent-invitations` `thread-snapshot` `timeline` `salesnav-search` `salesnav-inbox` `salesnav-message` `salesnav-thread` |
 | **reddit** | `hot` `frontpage` `popular` `search` `subreddit` `read` `user` `user-posts` `user-comments` `upvote` `save` `comment` `subscribe` `saved` `upvoted` |
+| **threads** | `search` `post` `user` |
 | **twitter** | `trending` `search` `timeline` `tweets` `lists` `list-tweets` `list-create` `list-delete` `list-add` `list-add-batch` `list-remove` `list-remove-batch` `bookmarks` `profile` `thread` `following` `followers` `notifications` `post` `reply` `delete` `like` `likes` `article` `follow` `unfollow` `bookmark` `unbookmark` `download` `accept` `reply-dm` `block` `unblock` `hide-reply` |
 | **claude** | `ask` `send` `new` `status` `read` `history` `detail` |
 | **gemini** | `new` `ask` `image` `deep-research` `deep-research-result` |
 | **notebooklm** | `status` `list` `open` `current` `get` `history` `summary` `note-list` `notes-get` `source-list` `source-get` `source-fulltext` `source-guide` |
 | **amazon** | `bestsellers` `search` `product` `offer` `discussion` `movers-shakers` `new-releases` `rankings` |
+| **unicloud** | `spaces` `renew` |
 | **upwork** | `search` `feed` `detail` |
 | **slock** | `message-send` `message-read` `message-search` `channel-list` `channel-info` `channel-create` `channel-members` `channel-join` `task-list` `task-create` `task-claim` `task-status` `task-convert` `task-delete` `thread-list` `thread-follow` `attachment-upload` `attachment-download` `bookmark-add` `inbox` `dm-list` `server-list` `server-use` `whoami` |
 | **huodongxing** | `events` |
 | **midjourney** | `login` `whoami` `settings` `quota` `generate` `describe` `history` `status` `action` `download` |
 
-精选清单 — **[→ 查看全部 100+ 站点和命令](./docs/adapters/index.md)**（小红书 / B站 / 知乎 / Twitter / Reddit / 抖音 / 微博 / 微信读书 / 小宇宙 / 1688 / 夸克 / Spotify / 牛客 / arxiv / Chess.com / Bilibili / 等）。
+精选清单 — **[→ 查看全部 100+ 站点和命令](https://github.com/jackwener/OpenCLI/blob/main/docs/adapters/index.md)**（小红书 / B站 / 知乎 / Twitter / Reddit / 抖音 / 微博 / 微信读书 / 小宇宙 / 1688 / 夸克 / Spotify / 牛客 / arxiv / Chess.com / Bilibili / 等）。
 
 ## 下载支持
 
@@ -328,13 +391,15 @@ opencli weixin download --url "https://mp.weixin.qq.com/s/xxx" --output ./weixin
 
 ## 输出格式
 
-所有内置命令都支持 `--format` / `-f`，可选值为 `table`、`json`（默认）、`yaml`、`md`、`csv`。
-`list` 命令也支持同样的格式参数，同时继续兼容 `--json`。
+适配器命令支持 `--format` / `-f`，可选值为 `table`、`plain`、`json`（默认）、`yaml`、`md`、`csv`、`jsonl`（每行一个 JSON 值）。
+`list --catalog` 支持 `json`、`jsonl` 和 `yaml`。
 
 ```bash
 opencli list -f yaml            # 用 YAML 列出命令注册表
 opencli bilibili hot -f table   # 默认：富文本表格
 opencli bilibili hot -f json    # JSON（适合传给 jq 或者各类 AI Agent）
+opencli bilibili hot -f jsonl   # 每行输出一条结果
+opencli list --catalog -f jsonl # 每行输出一条命令
 opencli bilibili hot -f yaml    # YAML（更适合人类直接阅读）
 opencli bilibili hot -f md      # Markdown
 opencli bilibili hot -f csv     # CSV
@@ -344,36 +409,6 @@ opencli bilibili hot -v         # 详细模式：展示管线执行步骤调试�
 ## 退出码
 
 opencli 遵循 Unix `sysexits.h`，CI / 脚本可按失败模式分支：`0` 成功、`66` 无数据、`69` Browser Bridge 未连接、`75` 超时、`77` 需要认证、`78` 配置错误、`130` Ctrl-C。完整参考：[docs/zh/guide/exit-codes.md](./docs/zh/guide/exit-codes.md)。
-
-## 插件
-
-通过社区贡献的插件扩展 OpenCLI。插件使用与内置命令相同的 JS 格式，启动时自动发现。
-
-```bash
-opencli plugin install github:user/opencli-plugin-my-tool  # 安装
-opencli plugin list                                         # 查看已安装
-opencli plugin update my-tool                               # 更新到最新
-opencli plugin update --all                                 # 更新全部已安装插件
-opencli plugin uninstall my-tool                            # 卸载
-```
-
-当 plugin 的版本被记录到 `~/.opencli/plugins.lock.json` 后，`opencli plugin list` 也会显示对应的短 commit hash。
-
-Albato、Goofish 和 Taobao 需要从本地 adapter 子目录安装，见[安装说明](./docs/zh/guide/plugins.md#社区-adapter-集合)。
-
-| 插件 | 类型 | 描述 |
-|------|------|------|
-| [opencli-plugin-albato](https://github.com/vecyang1/opencli-plugin-albato) | JS | Albato 自动化工作流管理：方案查看、启停控制、失败诊断与重试 |
-| [opencli-plugin-amap](https://github.com/vecyang1/opencli-plugin-amap) | JS | 高德地图收藏地点与路线导出、坐标转换 (GCJ-02/WGS-84) 与 SSR 搜索 |
-| [opencli-plugin-github-trending](https://github.com/ByteYue/opencli-plugin-github-trending) | JS | GitHub Trending 仓库 |
-| [opencli-plugin-goofish](https://github.com/vecyang1/opencli-plugin-goofish) | JS | 闲鱼买家订单、收藏夹、私信消息、个人资料、商品搜索与交易履约统计 |
-| [opencli-plugin-hot-digest](https://github.com/ByteYue/opencli-plugin-hot-digest) | JS | 多平台热榜聚合 |
-| [opencli-plugin-juejin](https://github.com/Astro-Han/opencli-plugin-juejin) | JS | 稀土掘金热门文章 |
-| [opencli-plugin-taobao](https://github.com/vecyang1/opencli-plugin-taobao) | JS | 淘宝买家聊天记录、历史订单、已购店铺、收藏夹与基于关键词的聊天摘要 |
-| [opencli-plugin-vk](https://github.com/flobo3/opencli-plugin-vk) | JS | VK (VKontakte) 动态、信息流和搜索 |
-| [opencli-plugin-x-article-publisher](https://github.com/genoooool/opencli-plugin-x-article-publisher) | JS | 通过 OpenCLI 与 xPoster 将带本地图片的 Markdown 发布为 X 长文 |
-
-详见 [插件指南](./docs/zh/guide/plugins.md) 了解如何创建自己的插件。
 
 ## 常见问题排查
 
@@ -390,6 +425,8 @@ Albato、Goofish 和 Taobao 需要从本地 adapter 子目录安装，见[安装
   - 查看扩展日志：`curl localhost:19825/logs`
 
 ## Star History
+
+如果 OpenCLI 帮你省了不少时间，欢迎在 [GitHub](https://github.com/jackwener/OpenCLI) 点个 ⭐ 支持，让更多开发者与 AI Agent 玩家看到它。
 
 [![Star History Chart](https://star-history.dera.page/svg?repos=jackwener/opencli&type=Date)](https://star-history.dera.page/#jackwener/opencli&Date)
 
