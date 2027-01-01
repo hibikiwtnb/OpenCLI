@@ -53,11 +53,15 @@ export function resolveDaemonSpawnSpec(
   // ends. Launch it as a transient user service instead so it stays alive
   // until an explicit shutdown.
   if (platform === 'linux' && env.INVOCATION_ID && env.XDG_RUNTIME_DIR) {
+    const forwardedEnv = Object.entries(env)
+      .filter((entry): entry is [string, string] => entry[0].startsWith('OPENCLI_') && entry[1] !== undefined)
+      .flatMap(([key, value]) => ['--setenv', `${key}=${value}`]);
     return {
       command: 'systemd-run',
       args: [
         '--user', '--quiet', '--collect',
         `--unit=opencli-daemon-${process.pid}-${Date.now()}`,
+        ...forwardedEnv,
         '--', launch.binary, ...launch.args,
       ],
     };

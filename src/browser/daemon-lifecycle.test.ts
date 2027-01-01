@@ -246,9 +246,17 @@ describe('resolveDaemonSpawnSpec', () => {
   const launch = { binary: '/usr/bin/node', args: ['/app/daemon.js'], scriptPath: '/app/daemon.js' };
 
   it('detaches the daemon from a systemd service cgroup with systemd-run', () => {
-    const spec = resolveDaemonSpawnSpec(launch, { INVOCATION_ID: 'abc', XDG_RUNTIME_DIR: '/run/user/1000' }, 'linux');
+    const spec = resolveDaemonSpawnSpec(launch, {
+      INVOCATION_ID: 'abc',
+      XDG_RUNTIME_DIR: '/run/user/1000',
+      OPENCLI_CONFIG_DIR: '/tmp/opencli-test',
+      SECRET_TOKEN: 'do-not-forward',
+    }, 'linux');
     expect(spec.command).toBe('systemd-run');
     expect(spec.args.slice(0, 4)).toEqual(['--user', '--quiet', '--collect', expect.stringMatching(/^--unit=opencli-daemon-/)]);
+    expect(spec.args).toContain('--setenv');
+    expect(spec.args).toContain('OPENCLI_CONFIG_DIR=/tmp/opencli-test');
+    expect(spec.args.join(' ')).not.toContain('do-not-forward');
     expect(spec.args.slice(-3)).toEqual(['--', launch.binary, launch.args[0]]);
   });
 
