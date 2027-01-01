@@ -38,9 +38,36 @@ export function resolveDaemonLaunchSpec(): DaemonLaunchSpec {
   };
 }
 
+export interface DaemonSpawnSpec {
+  command: string;
+  args: string[];
+}
+
+export function resolveDaemonSpawnSpec(
+  launch: DaemonLaunchSpec = resolveDaemonLaunchSpec(),
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): DaemonSpawnSpec {
+  // A detached child keeps the caller's systemd cgroup. When the CLI runs in a
+  // short-lived user service, systemd kills the daemon as soon as that unit
+  // ends. Launch it as a transient user service instead so it stays alive
+  // until an explicit shutdown.
+  if (platform === 'linux' && env.INVOCATION_ID && env.XDG_RUNTIME_DIR) {
+    return {
+      command: 'systemd-run',
+      args: [
+        '--user', '--quiet', '--collect',
+        `--unit=opencli-daemon-${process.pid}-${Date.now()}`,
+        '--', launch.binary, ...launch.args,
+      ],
+    };
+  }
+  return { command: launch.binary, args: launch.args };
+}
+
 export function spawnDaemonProcess(): ChildProcess {
-  const launch = resolveDaemonLaunchSpec();
-  const proc = spawn(launch.binary, launch.args, {
+  const spec = resolveDaemonSpawnSpec();
+  const proc = spawn(spec.command, spec.args, {
     detached: true,
     stdio: 'ignore',
     env: { ...process.env },

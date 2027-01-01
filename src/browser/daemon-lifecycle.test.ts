@@ -33,7 +33,7 @@ vi.mock('./browser-launcher.js', () => ({
   runBrowserLauncher: runBrowserLauncherMock,
 }));
 
-import { daemonLifecycleHooks, ensureBrowserBridgeReady } from './daemon-lifecycle.js';
+import { daemonLifecycleHooks, ensureBrowserBridgeReady, resolveDaemonLaunchSpec, resolveDaemonSpawnSpec } from './daemon-lifecycle.js';
 import type { DaemonHealth, DaemonStatus } from './daemon-transport.js';
 
 function makeStatus(overrides: Partial<DaemonStatus> = {}): DaemonStatus {
@@ -239,5 +239,26 @@ describe('ensureBrowserBridgeReady launcher recovery', () => {
 
     expect(restartSpy).not.toHaveBeenCalled();
     expect(launcherSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveDaemonSpawnSpec', () => {
+  const launch = { binary: '/usr/bin/node', args: ['/app/daemon.js'], scriptPath: '/app/daemon.js' };
+
+  it('detaches the daemon from a systemd service cgroup with systemd-run', () => {
+    const spec = resolveDaemonSpawnSpec(launch, { INVOCATION_ID: 'abc', XDG_RUNTIME_DIR: '/run/user/1000' }, 'linux');
+    expect(spec.command).toBe('systemd-run');
+    expect(spec.args.slice(0, 4)).toEqual(['--user', '--quiet', '--collect', expect.stringMatching(/^--unit=opencli-daemon-/)]);
+    expect(spec.args.slice(-3)).toEqual(['--', launch.binary, launch.args[0]]);
+  });
+
+  it('keeps the direct detached spawn outside a systemd service', () => {
+    expect(resolveDaemonSpawnSpec(launch, {}, 'linux')).toEqual({ command: launch.binary, args: launch.args });
+    expect(resolveDaemonSpawnSpec(launch, { INVOCATION_ID: 'abc', XDG_RUNTIME_DIR: '/run/user/1000' }, 'darwin'))
+      .toEqual({ command: launch.binary, args: launch.args });
+  });
+
+  it('resolves the current runtime daemon entry', () => {
+    expect(resolveDaemonLaunchSpec().args.at(-1)).toMatch(/daemon\.(?:ts|js)$/);
   });
 });
