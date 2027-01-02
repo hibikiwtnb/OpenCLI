@@ -1954,6 +1954,25 @@ describe('background tab isolation', () => {
     expect(chrome.windows.remove).not.toHaveBeenCalled();
   });
 
+  it('ungroups an owned tab before closing it in a mixed window so the group is deleted', async () => {
+    const { chrome, groups, tabs } = createChromeMock();
+    vi.stubGlobal('chrome', chrome);
+    const mod = await import('./background');
+    await mod.__test__.reconcileTargetLeaseRegistry();
+    tabs.push({ id: 70, windowId: 2, groupId: -1, url: 'https://adapter.example', active: false, status: 'complete' });
+    mod.__test__.setSession(adapterKey('once'), { windowId: 2, owned: true, preferredTabId: 70 });
+    await mod.__test__.ensureOwnedContainerGroup('interactive', 2, [70]);
+    expect(groups.some(g => g.title === 'OpenCLI Browser')).toBe(true);
+
+    const res = await mod.__test__.handleCommand({ id: 'close-once', action: 'close-window', session: 'once', surface: 'adapter' });
+    expect(res).toMatchObject({ ok: true });
+    expect(chrome.tabs.ungroup).toHaveBeenCalledWith(70);
+    expect(chrome.tabs.ungroup.mock.invocationCallOrder[0]).toBeLessThan(chrome.tabs.remove.mock.invocationCallOrder[0]);
+    expect(chrome.tabs.remove).toHaveBeenCalledExactlyOnceWith(70);
+    expect(groups.some(g => g.title === 'OpenCLI Browser')).toBe(false);
+    expect(mod.__test__.getInteractiveContainer()).toMatchObject({ groupId: null, groupIds: [] });
+  });
+
   it.each(['another window', 'a user group', 'a pending navigation'])('rechecks placement before explicit cleanup after %s', async destination => {
     const { chrome, tabs } = createChromeMock();
     vi.stubGlobal('chrome', chrome);

@@ -2152,6 +2152,7 @@ async function handleTabs(cmd: Command, leaseKey: string): Promise<Result> {
           } else {
             if (!isTabSharedWithOtherLease(leaseKey, targetTabId)) {
               await safeDetach(targetTabId);
+              await ungroupOwnedTab(target, targetTabId);
               await closeOwnedTab(targetTabId);
               identity.evictTab(targetTabId);
             }
@@ -2534,6 +2535,19 @@ async function releaseLease(leaseKey: string, { idle = false } = {}): Promise<vo
   });
 }
 
+async function ungroupOwnedTab(tab: chrome.tabs.Tab, tabId: number): Promise<void> {
+  if (!tabGroupsAvailable || tab.groupId === undefined || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) return;
+  const groupId = tab.groupId;
+  if (!interactiveGroupLedger.has(groupId) && ownedContainers.interactive.groupId !== groupId) return;
+  // Ungroup before closing so Chrome deletes the automation group instead of saving it.
+  await chrome.tabs.ungroup(tabId).catch(() => {});
+  const remaining = await chrome.tabs.query({ groupId }).catch(() => []);
+  if (remaining.length === 0) {
+    interactiveGroupLedger.delete(groupId);
+    if (ownedContainers.interactive.groupId === groupId) ownedContainers.interactive.groupId = null;
+  }
+}
+
 async function releaseLeaseUnlocked(leaseKey: string, closed?: Set<number>): Promise<void> {
   const session = automationSessions.get(leaseKey);
   if (!session) return removeLeaseSession(leaseKey);
@@ -2565,10 +2579,7 @@ async function releaseLeaseUnlocked(leaseKey: string, closed?: Set<number>): Pro
       identity.evictTab(extraId);
       const extraTab = await chrome.tabs.get(extraId).catch(() => null);
       if (extraTab && !extraTab.pendingUrl && hasOwnedPlacement(extraTab, session.windowId, role)) {
-        if (tabGroupsAvailable && extraTab.groupId !== undefined && extraTab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE
-          && (interactiveGroupLedger.has(extraTab.groupId) || ownedContainers.interactive.groupId === extraTab.groupId)) {
-          await chrome.tabs.ungroup(extraId).catch(() => {});
-        }
+        await ungroupOwnedTab(extraTab, extraId);
         await closeOwnedTab(extraId);
         closed?.add(extraId);
       }
@@ -2589,6 +2600,7 @@ async function releaseLeaseUnlocked(leaseKey: string, closed?: Set<number>): Pro
       key !== leaseKey && lease.owned && lease.windowId === session.windowId
       && (lease.preferredTabId !== null || lease.ownedTabIds.size > 0));
     if (otherOwned) {
+      await ungroupOwnedTab(tab, tabId);
       await closeOwnedTab(tabId);
       closed?.add(tabId);
       return;
@@ -2598,6 +2610,7 @@ async function releaseLeaseUnlocked(leaseKey: string, closed?: Set<number>): Pro
     const current = await chrome.tabs.get(tabId);
     if (current.pendingUrl || !hasOwnedPlacement(current, session.windowId, role) || current.url !== tab.url) return;
     if (!idleUrl) {
+      await ungroupOwnedTab(current, tabId);
       await closeOwnedTab(tabId);
       closed?.add(tabId);
       return;
@@ -2999,14 +3012,7 @@ async function handleFinish(cmd: Command, leaseKey: string): Promise<Result> {
               const tab = await chrome.tabs.get(id).catch(() => null);
               await safeDetach(id);
               if (tab && !tab.pendingUrl && hasOwnedPlacement(tab, session.windowId, role)) {
-                if (
-                  tabGroupsAvailable
-                  && tab.groupId !== undefined
-                  && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE
-                  && (interactiveGroupLedger.has(tab.groupId) || ownedContainers.interactive.groupId === tab.groupId)
-                ) {
-                  await chrome.tabs.ungroup(id).catch(() => {});
-                }
+                await ungroupOwnedTab(tab, id);
                 await closeOwnedTab(id);
                 identity.evictTab(id);
                 if (pageId) closedPages.push(pageId);
